@@ -37,6 +37,7 @@ if [ -n "$SIGN_ID" ]; then
     codesign --force --deep --sign "$SIGN_ID" "$APP"
 else
     echo "==> ad-hoc codesign (no local code-signing cert found; TCC permissions must be re-granted after rebuild)"
+    echo "    Run ./scripts/setup_dev_signing.sh once to create the stable \"AlmaSnap Dev\" identity."
     codesign --force --deep --sign - "$APP"
 fi
 

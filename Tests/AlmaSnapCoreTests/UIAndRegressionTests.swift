@@ -68,6 +68,38 @@ final class UIAndRegressionTests: XCTestCase {
         XCTAssertGreaterThan(magBottom[2], 0.8, "Magnifier bottom should be blue (upright), got \(magBottom)")
     }
 
+    func testMagnifierFollowsCrosshairBeforeSelectionLocked() {
+        let img = makeTopRedBottomBlueImage(width: 200, height: 200)
+        let display = DisplayInfo(displayID: 1,
+                                  frameCG: CGRect(x: 0, y: 0, width: 200, height: 200),
+                                  pixelWidth: 200, pixelHeight: 200, scale: 1, image: img)
+        let view = OverlayView(display: display)
+        XCTAssertFalse(view.shouldShowMagnifier)
+
+        view.armHoverAfterPointerMotion(from: CGPoint(x: 40, y: 40))
+        XCTAssertTrue(view.shouldShowMagnifier)
+        XCTAssertNil(view.hoveredWindowRect)
+
+        view.handleMouseMoved(to: CGPoint(x: 40, y: 40))
+        XCTAssertTrue(view.shouldShowMagnifier)
+        XCTAssertFalse(view.isLocked)
+        XCTAssertEqual(view.copyColorShortcutHint(), "s 复制")
+        view.copyColorHotKey = nil
+        XCTAssertNil(view.copyColorShortcutHint())
+        view.copyColorHotKey = .defaultCopyColor
+
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            return XCTFail("Failed to cache overlay display")
+        }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        guard let cached = rep.cgImage, let buf = PixelBuffer(image: cached) else {
+            return XCTFail("Failed to read cached overlay pixels")
+        }
+        // Magnifier sits to the lower-right of (40,40): origin ≈ (62,62), size 110.
+        let mag = buf.color(x: 90, y: 90).components!
+        XCTAssertGreaterThan(mag[0] + mag[1] + mag[2], 0.4, "Crosshair magnifier should paint an opaque loupe, got \(mag)")
+    }
+
     func testToolbarPlacementPrefersBelowThenAboveThenInside() {
         let bounds = CGRect(x: 0, y: 0, width: 1200, height: 800)
         let tbSize = CGSize(width: 668, height: 44)
@@ -279,6 +311,43 @@ final class UIAndRegressionTests: XCTestCase {
     func testToolbarWidthMatchesEstimatedWidth() {
         let tb = ToolbarView(width: ToolbarView.estimatedWidth())
         XCTAssertEqual(tb.frame.width, ToolbarView.estimatedWidth())
+    }
+
+    func testToolbarPlacesCancelAfterOCRAndConfirmCheckmarkLast() {
+        let tb = ToolbarView(width: ToolbarView.estimatedWidth())
+        let buttons = tb.subviews.compactMap { $0 as? NSButton }.filter { $0.toolTip != nil }
+        let tips = buttons.sorted { $0.frame.minX < $1.frame.minX }.compactMap(\.toolTip)
+        guard let ocrIndex = tips.firstIndex(of: "提取文字 I"),
+              let cancelIndex = tips.firstIndex(of: "取消 Esc"),
+              let confirmIndex = tips.firstIndex(of: "完成并复制 Enter") else {
+            return XCTFail("Toolbar is missing OCR, cancel, or confirm buttons: \(tips)")
+        }
+        XCTAssertEqual(cancelIndex, ocrIndex + 1)
+        XCTAssertEqual(confirmIndex, cancelIndex + 1)
+        XCTAssertEqual(confirmIndex, tips.count - 1)
+        let confirm = buttons.first { $0.toolTip == "完成并复制 Enter" }
+        XCTAssertEqual(confirm?.contentTintColor, .white)
+        XCTAssertFalse(tips.contains("复制 ⌘C / Enter"), "Copy icon duplicates the confirm checkmark and should be removed")
+        XCTAssertTrue(tips.contains("形状 (R / O / P)"))
+        XCTAssertTrue(tips.contains(where: { $0.hasPrefix("颜色") }))
+        XCTAssertFalse(tips.contains(where: { $0.hasPrefix("线宽") }))
+        XCTAssertFalse(tips.contains("矩形 (R)"))
+        XCTAssertFalse(tips.contains("椭圆 (O)"))
+        XCTAssertFalse(tips.contains("画笔 (P)"))
+    }
+
+    func testShapeToolDefaultsToRectAndRemembersLastSwitch() {
+        let suite = "AlmaSnapTests.ShapeTool.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertEqual(ToolbarView.loadLastShapeTool(defaults: defaults), .rect)
+        ToolbarView.saveLastShapeTool(.pen, defaults: defaults)
+        XCTAssertEqual(ToolbarView.loadLastShapeTool(defaults: defaults), .pen)
+        ToolbarView.saveLastShapeTool(.ellipse, defaults: defaults)
+        XCTAssertEqual(ToolbarView.loadLastShapeTool(defaults: defaults), .ellipse)
+        ToolbarView.saveLastShapeTool(.arrow, defaults: defaults)
+        XCTAssertEqual(ToolbarView.loadLastShapeTool(defaults: defaults), .ellipse)
     }
 
     func testOverlaySelectionSupportsResizeMoveWidenedBorderAndAnnotationShift() {
@@ -554,8 +623,16 @@ final class UIAndRegressionTests: XCTestCase {
         view.currentColor = .blue
         view.handleMouseDown(at: CGPoint(x: 100, y: 100))
         XCTAssertTrue(view.isTextEditing)
+        XCTAssertEqual(view.textField?.drawsBackground, false)
+        XCTAssertEqual(view.textField?.isBordered, false)
+        XCTAssertNil(view.textField?.placeholderString)
+        XCTAssertEqual(view.textField?.layer?.borderWidth ?? 0, 0)
         view.textField?.stringValue = "Hello"
-        view.commitInlineTextIfNeeded()
+        // Clicking elsewhere while editing commits the current text and starts the next input immediately.
+        view.handleMouseDown(at: CGPoint(x: 180, y: 140))
+        XCTAssertEqual(doc.items.count, 1)
+        XCTAssertTrue(view.isTextEditing, "The same click should open the next text input")
+        view.cancelTextInput()
 
         XCTAssertEqual(doc.items.count, 1)
         XCTAssertEqual(view.selectedAnnotationIndex, 0)
@@ -786,6 +863,79 @@ final class UIAndRegressionTests: XCTestCase {
         view.handleMouseUp(at: CGPoint(x: 180, y: 140))
         XCTAssertEqual(doc.items.count, 3)
         XCTAssertEqual(doc.items[0], .rect(r3, color: .red, lineWidth: 8))
+    }
+
+    func testMosaicCanBeSelectedMovedResizedAndDeselected() {
+        _ = NSApplication.shared
+        let img = makeTopRedBottomBlueImage(width: 400, height: 300)
+        let display = DisplayInfo(displayID: 1,
+                                  frameCG: CGRect(x: 0, y: 0, width: 400, height: 300),
+                                  pixelWidth: 400, pixelHeight: 300, scale: 1, image: img)
+        let view = OverlayView(display: display)
+
+        var doc = AnnotationDocument()
+        view.onAnnotationAdded = { ann in
+            doc.add(ann)
+            view.annotations = doc.items
+        }
+        view.onAnnotationUpdated = { idx, ann in
+            doc.update(at: idx, with: ann)
+            view.annotations = doc.items
+        }
+        view.onAnnotationRemoved = { idx in
+            doc.remove(at: idx)
+            view.annotations = doc.items
+        }
+
+        view.handleMouseDown(at: CGPoint(x: 50, y: 50))
+        view.handleMouseDragged(to: CGPoint(x: 350, y: 250))
+        view.handleMouseUp(at: CGPoint(x: 350, y: 250))
+
+        view.currentTool = .mosaic
+        view.handleMouseDown(at: CGPoint(x: 80, y: 80))
+        view.handleMouseDragged(to: CGPoint(x: 160, y: 140))
+        view.handleMouseUp(at: CGPoint(x: 160, y: 140))
+        XCTAssertEqual(doc.items.count, 1)
+        XCTAssertEqual(view.selectedAnnotationIndex, 0)
+        guard case let .mosaic(created, _) = doc.items[0] else { return XCTFail("Expected mosaic") }
+        XCTAssertEqual(created.origin.x, 30, accuracy: 1)
+        XCTAssertEqual(created.origin.y, 30, accuracy: 1)
+        XCTAssertEqual(created.width, 80, accuracy: 1)
+        XCTAssertEqual(created.height, 60, accuracy: 1)
+
+        // Mosaic tool stays active after drawing; the selected mosaic must still be draggable.
+        view.handleMouseDown(at: CGPoint(x: 120, y: 110))
+        view.handleMouseDragged(to: CGPoint(x: 140, y: 130))
+        view.handleMouseUp(at: CGPoint(x: 140, y: 130))
+        XCTAssertEqual(view.selectedAnnotationIndex, 0)
+        guard case let .mosaic(moved, _) = doc.items[0] else { return XCTFail("Expected moved mosaic") }
+        XCTAssertEqual(moved.origin.x, 50, accuracy: 1)
+        XCTAssertEqual(moved.origin.y, 50, accuracy: 1)
+
+        view.handleMouseDown(at: CGPoint(x: 180, y: 160))
+        view.handleMouseDragged(to: CGPoint(x: 200, y: 180))
+        view.handleMouseUp(at: CGPoint(x: 200, y: 180))
+        guard case let .mosaic(resized, _) = doc.items[0] else { return XCTFail("Expected resized mosaic") }
+        XCTAssertEqual(resized.width, 100, accuracy: 2)
+        XCTAssertEqual(resized.height, 80, accuracy: 2)
+
+        XCTAssertTrue(view.deleteSelectedAnnotationIfNeeded())
+        XCTAssertTrue(doc.items.isEmpty)
+        XCTAssertNil(view.selectedAnnotationIndex)
+
+        view.currentTool = .mosaic
+        view.handleMouseDown(at: CGPoint(x: 80, y: 80))
+        view.handleMouseDragged(to: CGPoint(x: 160, y: 140))
+        view.handleMouseUp(at: CGPoint(x: 160, y: 140))
+        XCTAssertEqual(view.selectedAnnotationIndex, 0)
+
+        view.handleMouseDown(at: CGPoint(x: 200, y: 200))
+        view.handleMouseUp(at: CGPoint(x: 200, y: 200))
+        XCTAssertNil(view.selectedAnnotationIndex, "Clicking empty selection space should clear mosaic focus")
+
+        view.handleMouseDown(at: CGPoint(x: 120, y: 110))
+        view.handleMouseUp(at: CGPoint(x: 120, y: 110))
+        XCTAssertEqual(view.selectedAnnotationIndex, 0, "Mosaic tool should still be able to select an existing mosaic")
     }
 
     @MainActor
@@ -1728,14 +1878,68 @@ final class UIAndRegressionTests: XCTestCase {
         view.handleMouseDragged(to: CGPoint(x: 120, y: 120))
         view.handleMouseUp(at: CGPoint(x: 120, y: 120))
         XCTAssertEqual(controller.state, .locked)
-        XCTAssertNil(view.currentTool)
+        XCTAssertEqual(view.currentTool, ToolbarView.loadLastShapeTool())
 
         XCTAssertTrue(controller.handleKey(keyR))
-        XCTAssertEqual(view.currentTool, .rect)
+        if ToolbarView.loadLastShapeTool() == .rect {
+            XCTAssertNil(view.currentTool, "Pressing R again should toggle the default rect tool off")
+        } else {
+            XCTAssertEqual(view.currentTool, .rect)
+        }
     }
 
     @MainActor
-    func testPinFromPasteboardPinsImageOnlyAndExposesMenuItem() throws {
+    func testCopyColorShortcutCopiesCurrentPixelHexAndKeepsOverlayOpen() throws {
+        _ = NSApplication.shared
+        let controller = OverlayController.shared
+        controller.finish()
+        defer { controller.finish() }
+        controller.overlayShortcutSettingsOverride = .defaults
+
+        let img = makeTopRedBottomBlueImage(width: 200, height: 200)
+        let display = DisplayInfo(
+            displayID: 1,
+            frameCG: CGRect(x: 0, y: 0, width: 200, height: 200),
+            pixelWidth: 200,
+            pixelHeight: 200,
+            scale: 1,
+            image: img
+        )
+        controller.present(displays: [display])
+        XCTAssertEqual(controller.state, .selecting)
+        guard let view = controller.currentActiveView else {
+            return XCTFail("Expected active view")
+        }
+        view.handleMouseMoved(to: CGPoint(x: 10, y: 10))
+        XCTAssertEqual(view.currentPointerHexColor(), "#FF0000")
+
+        let previous = NSPasteboard.general.string(forType: .string)
+        defer {
+            NSPasteboard.general.clearContents()
+            if let previous {
+                NSPasteboard.general.setString(previous, forType: .string)
+            }
+        }
+
+        let keyS = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "s",
+            charactersIgnoringModifiers: "s",
+            isARepeat: false,
+            keyCode: 1
+        ))
+        XCTAssertTrue(controller.handleKey(keyS))
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "#FF0000")
+        XCTAssertEqual(controller.state, .selecting, "Copying a pixel color must keep the capture overlay open")
+    }
+
+    @MainActor
+    func testPinFromPasteboardPinsImageOrTextAndExposesMenuItem() throws {
         _ = NSApplication.shared
         let delegate = AlmaSnapAppDelegate()
         let menu = NSMenu()
@@ -1749,10 +1953,21 @@ final class UIAndRegressionTests: XCTestCase {
         let pb = NSPasteboard.withUniqueName()
         defer { pb.releaseGlobally() }
 
-        // Text-only pasteboard -> ignored (nil)
+        // Text-only pasteboard -> pin the clipboard text
         pb.clearContents()
         pb.setString("plain text", forType: .string)
-        XCTAssertNil(delegate.pinFromPasteboard(pb, beepOnEmpty: false))
+        let textPinned = try XCTUnwrap(delegate.pinFromPasteboard(pb, beepOnEmpty: false))
+        defer { textPinned.close() }
+        XCTAssertTrue(textPinned.isVisible)
+        let textPinnedAgain = try XCTUnwrap(delegate.pinFromPasteboard(pb, beepOnEmpty: false))
+        defer { textPinnedAgain.close() }
+        XCTAssertEqual(
+            textPinnedAgain.pinnedTextForTesting,
+            "plain text",
+            "After history is exhausted, the next pin should show the newest copy again"
+        )
+        textPinned.copyImage()
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "plain text")
 
         // Image pasteboard -> pins into a floating PinWindowController
         let img = makeTopRedBottomBlueImage(width: 160, height: 120)
@@ -1764,6 +1979,80 @@ final class UIAndRegressionTests: XCTestCase {
         defer { pinned.close() }
         XCTAssertTrue(pinned.isVisible)
         XCTAssertFalse(pinned.isClosed)
+
+        OverlayController.shared.rememberCapturePlacement(
+            rectCG: CGRect(x: 140, y: 90, width: 80, height: 60),
+            pixelWidth: 160,
+            pixelHeight: 120
+        )
+        pb.clearContents()
+        pb.setData(png, forType: .png)
+        let placed = try XCTUnwrap(delegate.pinFromPasteboard(pb, beepOnEmpty: false))
+        defer { placed.close() }
+        let primaryHeight = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? NSScreen.main?.frame.height
+            ?? 900
+        let placedID = try XCTUnwrap(placed.windowID)
+        let placedRect = try XCTUnwrap(PinWindowController.activeImageRectsCG(primaryHeight: primaryHeight)[placedID])
+        XCTAssertEqual(placedRect.origin.x, 140, accuracy: 2)
+        XCTAssertEqual(placedRect.origin.y, 90, accuracy: 2)
+    }
+
+    @MainActor
+    func testPinFromPasteboardWalksClipboardHistoryNewestFirst() throws {
+        _ = NSApplication.shared
+        let delegate = AlmaSnapAppDelegate()
+        let pb = NSPasteboard.withUniqueName()
+        defer { pb.releaseGlobally() }
+
+        let image1 = makeTopRedBottomBlueImage(width: 80, height: 60)
+        let image2 = makeTopRedBottomBlueImage(width: 120, height: 90)
+        let png1 = try XCTUnwrap(ExportService.pngData(image1))
+        let png2 = try XCTUnwrap(ExportService.pngData(image2))
+
+        pb.clearContents()
+        pb.setData(png1, forType: .png)
+        delegate.recordClipboardPinHistory(pb)
+
+        pb.clearContents()
+        pb.setData(png2, forType: .png)
+        delegate.recordClipboardPinHistory(pb)
+
+        pb.clearContents()
+        pb.setString("third copy text", forType: .string)
+        delegate.recordClipboardPinHistory(pb)
+
+        let textPin = try XCTUnwrap(delegate.pinFromPasteboard(pb, beepOnEmpty: false))
+        defer { textPin.close() }
+        XCTAssertEqual(textPin.pinnedTextForTesting, "third copy text")
+
+        let image2Pin = try XCTUnwrap(delegate.pinFromPasteboard(pb, beepOnEmpty: false))
+        defer { image2Pin.close() }
+        XCTAssertNil(image2Pin.pinnedTextForTesting)
+        XCTAssertEqual(image2Pin.pinnedPixelSizeForTesting.width, 120)
+        XCTAssertEqual(image2Pin.pinnedPixelSizeForTesting.height, 90)
+
+        let image1Pin = try XCTUnwrap(delegate.pinFromPasteboard(pb, beepOnEmpty: false))
+        defer { image1Pin.close() }
+        XCTAssertNil(image1Pin.pinnedTextForTesting)
+        XCTAssertEqual(image1Pin.pinnedPixelSizeForTesting.width, 80)
+        XCTAssertEqual(image1Pin.pinnedPixelSizeForTesting.height, 60)
+
+        let newestAgain = try XCTUnwrap(delegate.pinFromPasteboard(pb, beepOnEmpty: false))
+        defer { newestAgain.close() }
+        XCTAssertEqual(
+            newestAgain.pinnedTextForTesting,
+            "third copy text",
+            "After the oldest copy, the next pin should show the newest copy"
+        )
+
+        let newestOnly = try XCTUnwrap(delegate.pinFromPasteboard(pb, beepOnEmpty: false))
+        defer { newestOnly.close() }
+        XCTAssertEqual(
+            newestOnly.pinnedTextForTesting,
+            "third copy text",
+            "After one full history walk, later pins should stay on the newest copy"
+        )
     }
 
     @MainActor

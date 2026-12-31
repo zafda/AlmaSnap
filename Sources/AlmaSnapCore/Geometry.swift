@@ -320,7 +320,8 @@ public func scaledAppKitRect(
 /// Compute the initial CG-space placement rect for a clipboard image on a screen's visible frame.
 /// - Preserves aspect ratio and natural point size (`pixelSize / screenScale`).
 /// - Scales down proportionally when larger than `maxScreenRatio` of the screen's visible area.
-/// - Centers on the screen and cascades slightly if another pinned window already occupies the exact same origin.
+/// - Places the pin at `preferredOriginCG` when provided; otherwise centers on the screen.
+/// - Cascades slightly if another pinned window already occupies the exact same origin.
 public func clipboardPinRectCG(
     pixelWidth: Int,
     pixelHeight: Int,
@@ -328,7 +329,8 @@ public func clipboardPinRectCG(
     screenScale: CGFloat,
     maxScreenRatio: CGFloat = 0.80,
     existingOriginsCG: [CGPoint] = [],
-    cascadeStep: CGFloat = 24
+    cascadeStep: CGFloat = 24,
+    preferredOriginCG: CGPoint? = nil
 ) -> CGRect {
     let scale = max(1, screenScale)
     var w = max(1, CGFloat(pixelWidth) / scale)
@@ -345,8 +347,15 @@ public func clipboardPinRectCG(
     w = w.rounded()
     h = h.rounded()
 
-    var x = (screenVisibleFrameCG.midX - w / 2).rounded()
-    var y = (screenVisibleFrameCG.midY - h / 2).rounded()
+    var x: CGFloat
+    var y: CGFloat
+    if let preferredOriginCG {
+        x = preferredOriginCG.x.rounded()
+        y = preferredOriginCG.y.rounded()
+    } else {
+        x = (screenVisibleFrameCG.midX - w / 2).rounded()
+        y = (screenVisibleFrameCG.midY - h / 2).rounded()
+    }
 
     let maxX = max(screenVisibleFrameCG.minX, screenVisibleFrameCG.maxX - w)
     let maxY = max(screenVisibleFrameCG.minY, screenVisibleFrameCG.maxY - h)

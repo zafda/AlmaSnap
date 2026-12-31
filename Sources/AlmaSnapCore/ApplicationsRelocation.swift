@@ -208,11 +208,24 @@ public enum ApplicationsRelocation {
     public static func relaunchAndTerminate(bundleURL: URL = Bundle.main.bundleURL) {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        let pid = ProcessInfo.processInfo.processIdentifier
         if bundleURL.pathExtension.lowercased() == "app" {
-            task.arguments = ["-c", "sleep 0.4; /usr/bin/open -n \"$1\"", "_", bundleURL.path]
+            task.arguments = [
+                "-c",
+                "while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; /usr/bin/open \"$2\"",
+                "_",
+                "\(pid)",
+                bundleURL.path
+            ]
         } else {
             let execPath = Bundle.main.executablePath ?? CommandLine.arguments[0]
-            task.arguments = ["-c", "sleep 0.4; exec \"$1\"", "_", execPath]
+            task.arguments = [
+                "-c",
+                "while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; exec \"$2\"",
+                "_",
+                "\(pid)",
+                execPath
+            ]
         }
         try? task.run()
         NSApp.terminate(nil)

@@ -303,6 +303,27 @@ final class GeometryTests: XCTestCase {
         )
         XCTAssertEqual(cascaded.origin.x, natural.origin.x + 24, accuracy: 0.5)
         XCTAssertEqual(cascaded.origin.y, natural.origin.y + 24, accuracy: 0.5)
+
+        // 4. Preferred screenshot origin is used and clamped inside the visible frame.
+        let placed = clipboardPinRectCG(
+            pixelWidth: 800,
+            pixelHeight: 600,
+            screenVisibleFrameCG: visible,
+            screenScale: 2,
+            preferredOriginCG: CGPoint(x: 120, y: 80)
+        )
+        XCTAssertEqual(placed.origin.x, 120, accuracy: 0.5)
+        XCTAssertEqual(placed.origin.y, 80, accuracy: 0.5)
+
+        let clamped = clipboardPinRectCG(
+            pixelWidth: 800,
+            pixelHeight: 600,
+            screenVisibleFrameCG: visible,
+            screenScale: 2,
+            preferredOriginCG: CGPoint(x: 2000, y: -40)
+        )
+        XCTAssertEqual(clamped.origin.x, visible.maxX - clamped.width, accuracy: 0.5)
+        XCTAssertEqual(clamped.origin.y, visible.minY, accuracy: 0.5)
     }
 
     func testHexColorRejectsNonFiniteAndNegativeCoordinates() {

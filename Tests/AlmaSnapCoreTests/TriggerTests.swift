@@ -126,6 +126,7 @@ final class TriggerTests: XCTestCase {
         XCTAssertEqual(HotKeyCombo.defaultRegion.displayString, "⌥⇧A")
         XCTAssertEqual(HotKeyCombo.defaultFullScreen.displayString, "⌥⇧⌘A")
         XCTAssertEqual(HotKeyCombo.defaultPinClipboard.displayString, "⌥⌘V")
+        XCTAssertEqual(HotKeyCombo.defaultCopyColor.displayString, "S")
         XCTAssertEqual(
             HotKeyCombo(keyCode: UInt32(kVK_F13), modifiers: 0).displayString,
             "F13"
@@ -150,6 +151,7 @@ final class TriggerTests: XCTestCase {
         XCTAssertEqual(initial.doubleTapKey, .command)
         XCTAssertEqual(initial.regionHotKey, .defaultRegion)
         XCTAssertEqual(initial.pinClipboardHotKey, .defaultPinClipboard)
+        XCTAssertEqual(initial.copyColorHotKey, .defaultCopyColor)
         XCTAssertEqual(initial.regionTriggerSummary, "⌘⌘ / ⌥⇧A")
 
         // Save custom settings including explicitly cleared pinClipboardHotKey = nil
@@ -157,13 +159,15 @@ final class TriggerTests: XCTestCase {
             doubleTapKey: .rightOption,
             regionHotKey: nil,
             fullScreenHotKey: HotKeyCombo(keyCode: UInt32(kVK_F14), modifiers: 0),
-            pinClipboardHotKey: nil
+            pinClipboardHotKey: nil,
+            copyColorHotKey: nil
         )
         custom.save(to: defaults)
 
         let loaded = TriggerSettings.load(from: defaults)
         XCTAssertEqual(loaded, custom)
         XCTAssertNil(loaded.pinClipboardHotKey, "Explicitly cleared pinClipboardHotKey must stay nil across reloads")
+        XCTAssertNil(loaded.copyColorHotKey, "Explicitly cleared copyColorHotKey must stay nil across reloads")
         XCTAssertEqual(loaded.regionTriggerSummary, "右⌥⌥")
 
         // Legacy v0.1.1 JSON without `pinClipboardHotKey` key upgrades seamlessly to default ⌥⌘V
@@ -173,6 +177,7 @@ final class TriggerTests: XCTestCase {
         XCTAssertEqual(decodedLegacy.regionHotKey, HotKeyCombo(keyCode: 0, modifiers: 2560))
         XCTAssertNil(decodedLegacy.fullScreenHotKey)
         XCTAssertEqual(decodedLegacy.pinClipboardHotKey, .defaultPinClipboard)
+        XCTAssertEqual(decodedLegacy.copyColorHotKey, .defaultCopyColor)
     }
 
     func testPermissionGuidePanelFloatsAndStaysVisibleOnDeactivate() {
@@ -450,6 +455,45 @@ final class TriggerTests: XCTestCase {
         XCTAssertEqual(try install(source, false).standardizedFileURL, destination.standardizedFileURL)
         XCTAssertEqual(try version(of: destination), "0.1.3")
         XCTAssertEqual(try marker(of: destination), "source-new")
+    }
+
+    func testSingleInstanceLockAllowsOnlyOneHolder() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AlmaSnapSingleInstance-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let lockURL = directory.appendingPathComponent("instance.lock")
+        let first = SingleInstanceGuard(lockURL: lockURL)
+        let second = SingleInstanceGuard(lockURL: lockURL)
+
+        XCTAssertTrue(first.tryClaim())
+        XCTAssertEqual(first.readLockPID(), ProcessInfo.processInfo.processIdentifier)
+        XCTAssertFalse(second.tryClaim(), "A second AlmaSnap process must not acquire the instance lock")
+
+        first.release()
+        XCTAssertTrue(second.tryClaim())
+        second.release()
+    }
+
+    func testSingleInstanceHandoffWritesReopenRequestAndParsesAlmaSnapURLs() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AlmaSnapSingleInstanceHandoff-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let guardInstance = SingleInstanceGuard(lockURL: directory.appendingPathComponent("instance.lock"))
+        let capture = URL(string: "almasnap://capture")!
+        XCTAssertEqual(
+            SingleInstanceGuard.almasnapURLs(in: ["AlmaSnap", "almasnap://pin", "https://example.com"]),
+            [URL(string: "almasnap://pin")!]
+        )
+
+        try "almasnap://capture\n".write(to: guardInstance.reopenRequestURL, atomically: true, encoding: .utf8)
+        var received: [URL] = []
+        guardInstance.consumeReopenRequest { received = $0 }
+        XCTAssertEqual(received, [capture])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: guardInstance.reopenRequestURL.path))
     }
 
     @MainActor

@@ -15,6 +15,7 @@ public final class ShortcutSettingsWindowController: NSObject, NSWindowDelegate 
     private let regionRecorder = ShortcutRecorderButton()
     private let fullScreenRecorder = ShortcutRecorderButton()
     private let pinClipboardRecorder = ShortcutRecorderButton()
+    private let copyColorRecorder = ShortcutRecorderButton()
     private let statusLabel = NSTextField(labelWithString: "")
 
     private var settings: TriggerSettings
@@ -54,6 +55,7 @@ public final class ShortcutSettingsWindowController: NSObject, NSWindowDelegate 
         regionRecorder.cancelRecording()
         fullScreenRecorder.cancelRecording()
         pinClipboardRecorder.cancelRecording()
+        copyColorRecorder.cancelRecording()
         window.delegate = nil
     }
 
@@ -133,6 +135,7 @@ public final class ShortcutSettingsWindowController: NSObject, NSWindowDelegate 
         regionRecorder.cancelRecording()
         fullScreenRecorder.cancelRecording()
         pinClipboardRecorder.cancelRecording()
+        copyColorRecorder.cancelRecording()
         onClosed?()
     }
 
@@ -283,6 +286,7 @@ public final class ShortcutSettingsWindowController: NSObject, NSWindowDelegate 
             if recording {
                 self?.fullScreenRecorder.cancelRecording()
                 self?.pinClipboardRecorder.cancelRecording()
+                self?.copyColorRecorder.cancelRecording()
             }
             self?.onRecordingStateChanged?(recording)
         }
@@ -302,6 +306,7 @@ public final class ShortcutSettingsWindowController: NSObject, NSWindowDelegate 
             if recording {
                 self?.regionRecorder.cancelRecording()
                 self?.pinClipboardRecorder.cancelRecording()
+                self?.copyColorRecorder.cancelRecording()
             }
             self?.onRecordingStateChanged?(recording)
         }
@@ -321,6 +326,7 @@ public final class ShortcutSettingsWindowController: NSObject, NSWindowDelegate 
             if recording {
                 self?.regionRecorder.cancelRecording()
                 self?.fullScreenRecorder.cancelRecording()
+                self?.copyColorRecorder.cancelRecording()
             }
             self?.onRecordingStateChanged?(recording)
         }
@@ -329,6 +335,27 @@ public final class ShortcutSettingsWindowController: NSObject, NSWindowDelegate 
         pinControls.orientation = .horizontal
         pinControls.spacing = 8
         root.addArrangedSubview(makeRow(title: "剪贴板贴图快捷键：", control: pinControls))
+
+        // Row 5: Overlay color-copy shortcut (bare keys allowed; not a global Carbon hotkey)
+        copyColorRecorder.allowsUnmodifiedKeys = true
+        copyColorRecorder.onComboRecorded = { [weak self] combo in
+            guard let self else { return }
+            self.settings.copyColorHotKey = combo
+            self.notifySettingsChanged()
+        }
+        copyColorRecorder.onRecordingStateChanged = { [weak self] recording in
+            if recording {
+                self?.regionRecorder.cancelRecording()
+                self?.fullScreenRecorder.cancelRecording()
+                self?.pinClipboardRecorder.cancelRecording()
+            }
+            self?.onRecordingStateChanged?(recording)
+        }
+        let copyColorClear = makeClearButton(action: #selector(clearCopyColorShortcut))
+        let copyColorControls = NSStackView(views: [copyColorRecorder, copyColorClear])
+        copyColorControls.orientation = .horizontal
+        copyColorControls.spacing = 8
+        root.addArrangedSubview(makeRow(title: "取色快捷键：", control: copyColorControls))
 
         // Status / URL Scheme hint
         statusLabel.font = .systemFont(ofSize: 11.5)
@@ -394,6 +421,7 @@ public final class ShortcutSettingsWindowController: NSObject, NSWindowDelegate 
         regionRecorder.combo = settings.regionHotKey
         fullScreenRecorder.combo = settings.fullScreenHotKey
         pinClipboardRecorder.combo = settings.pinClipboardHotKey
+        copyColorRecorder.combo = settings.copyColorHotKey
         refreshPermissionUI()
     }
 
@@ -430,10 +458,18 @@ public final class ShortcutSettingsWindowController: NSObject, NSWindowDelegate 
         notifySettingsChanged()
     }
 
+    @objc private func clearCopyColorShortcut() {
+        copyColorRecorder.cancelRecording()
+        settings.copyColorHotKey = nil
+        copyColorRecorder.combo = nil
+        notifySettingsChanged()
+    }
+
     @objc private func resetDefaults() {
         regionRecorder.cancelRecording()
         fullScreenRecorder.cancelRecording()
         pinClipboardRecorder.cancelRecording()
+        copyColorRecorder.cancelRecording()
         settings = .defaults
         applySettingsToUI()
         notifySettingsChanged()
@@ -466,6 +502,7 @@ public final class ShortcutSettingsWindowController: NSObject, NSWindowDelegate 
         regionRecorder.cancelRecording()
         fullScreenRecorder.cancelRecording()
         pinClipboardRecorder.cancelRecording()
+        copyColorRecorder.cancelRecording()
         window.close()
     }
 }
@@ -475,6 +512,7 @@ private final class ShortcutRecorderButton: NSButton {
     var combo: HotKeyCombo? {
         didSet { updateTitle() }
     }
+    var allowsUnmodifiedKeys = false
     var onComboRecorded: ((HotKeyCombo) -> Void)?
     var onRecordingStateChanged: ((Bool) -> Void)?
 
@@ -526,7 +564,7 @@ private final class ShortcutRecorderButton: NSButton {
                 self.cancelRecording()
                 return nil
             }
-            if let recorded = HotKeyCombo(event: event) {
+            if let recorded = HotKeyCombo(event: event, allowingUnmodifiedKeys: allowsUnmodifiedKeys) {
                 self.combo = recorded
                 self.cancelRecording()
                 self.onComboRecorded?(recorded)

@@ -125,17 +125,34 @@ public struct HotKeyCombo: Codable, Equatable, Hashable {
         modifiers: HotKeyModifiers.optionCommand
     )
 
+    /// Default overlay color-copy combo: bare `S`. This is local to the capture overlay.
+    public static let defaultCopyColor = HotKeyCombo(
+        keyCode: UInt32(kVK_ANSI_S),
+        modifiers: 0
+    )
+
     /// Build a combo from a keyDown NSEvent. Rejects bare regular keys without modifiers,
     /// while allowing standalone function keys (F1–F20).
     public init?(event: NSEvent) {
+        self.init(event: event, allowingUnmodifiedKeys: false)
+    }
+
+    /// Overlay-local shortcuts may use a bare letter key such as `S`.
+    public init?(event: NSEvent, allowingUnmodifiedKeys: Bool) {
         let code = UInt32(event.keyCode)
         if Self.isModifierKeyCode(code) { return nil }
+        if allowingUnmodifiedKeys && Self.isReservedOverlayKeyCode(code) { return nil }
         let mods = HotKeyModifiers.from(eventFlags: event.modifierFlags)
-        if mods == 0 && !Self.isFunctionKeyCode(code) {
+        if mods == 0 && !Self.isFunctionKeyCode(code) && !allowingUnmodifiedKeys {
             return nil
         }
         self.keyCode = code
         self.modifiers = mods
+    }
+
+    public func matches(_ event: NSEvent) -> Bool {
+        UInt32(event.keyCode) == keyCode
+            && HotKeyModifiers.from(eventFlags: event.modifierFlags) == modifiers
     }
 
     public var displayString: String {
@@ -155,6 +172,15 @@ public struct HotKeyCombo: Codable, Equatable, Hashable {
              kVK_Option, kVK_RightOption,
              kVK_Control, kVK_RightControl,
              kVK_CapsLock, kVK_Function:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public static func isReservedOverlayKeyCode(_ keyCode: UInt32) -> Bool {
+        switch Int(keyCode) {
+        case kVK_Escape, kVK_Return, kVK_ANSI_KeypadEnter, kVK_Delete, kVK_ForwardDelete:
             return true
         default:
             return false
@@ -263,12 +289,14 @@ public struct TriggerSettings: Codable, Equatable {
     public var regionHotKey: HotKeyCombo?
     public var fullScreenHotKey: HotKeyCombo?
     public var pinClipboardHotKey: HotKeyCombo?
+    public var copyColorHotKey: HotKeyCombo?
 
     public static let defaults = TriggerSettings(
         doubleTapKey: .command,
         regionHotKey: .defaultRegion,
         fullScreenHotKey: .defaultFullScreen,
-        pinClipboardHotKey: .defaultPinClipboard
+        pinClipboardHotKey: .defaultPinClipboard,
+        copyColorHotKey: .defaultCopyColor
     )
 
     private static let storageKey = "com.almasnap.triggerSettings.v1"
@@ -278,18 +306,21 @@ public struct TriggerSettings: Codable, Equatable {
         case regionHotKey
         case fullScreenHotKey
         case pinClipboardHotKey
+        case copyColorHotKey
     }
 
     public init(
         doubleTapKey: DoubleTapKey = .command,
         regionHotKey: HotKeyCombo? = .defaultRegion,
         fullScreenHotKey: HotKeyCombo? = .defaultFullScreen,
-        pinClipboardHotKey: HotKeyCombo? = .defaultPinClipboard
+        pinClipboardHotKey: HotKeyCombo? = .defaultPinClipboard,
+        copyColorHotKey: HotKeyCombo? = .defaultCopyColor
     ) {
         self.doubleTapKey = doubleTapKey
         self.regionHotKey = regionHotKey
         self.fullScreenHotKey = fullScreenHotKey
         self.pinClipboardHotKey = pinClipboardHotKey
+        self.copyColorHotKey = copyColorHotKey
     }
 
     public init(from decoder: Decoder) throws {
@@ -304,6 +335,12 @@ public struct TriggerSettings: Codable, Equatable {
         } else {
             self.pinClipboardHotKey = .defaultPinClipboard
         }
+        // Older payloads predate overlay color copy; missing key upgrades to default `S`.
+        if container.contains(.copyColorHotKey) {
+            self.copyColorHotKey = try container.decodeIfPresent(HotKeyCombo.self, forKey: .copyColorHotKey)
+        } else {
+            self.copyColorHotKey = .defaultCopyColor
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -312,6 +349,7 @@ public struct TriggerSettings: Codable, Equatable {
         try container.encode(regionHotKey, forKey: .regionHotKey)
         try container.encode(fullScreenHotKey, forKey: .fullScreenHotKey)
         try container.encode(pinClipboardHotKey, forKey: .pinClipboardHotKey)
+        try container.encode(copyColorHotKey, forKey: .copyColorHotKey)
     }
 
     public static func load(from userDefaults: UserDefaults = .standard) -> TriggerSettings {

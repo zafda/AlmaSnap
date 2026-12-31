@@ -108,13 +108,16 @@ public enum Annotation: Equatable {
         }
     }
 
+    public var isMosaic: Bool {
+        if case .mosaic = self { return true }
+        return false
+    }
+
     /// Whether this annotation supports interactive selection, dragging, or editing.
     public var isEditable: Bool {
         switch self {
-        case .rect, .ellipse, .arrow, .pen, .text, .step:
+        case .rect, .ellipse, .arrow, .pen, .text, .step, .mosaic:
             return true
-        case .mosaic:
-            return false
         }
     }
 
@@ -304,8 +307,10 @@ public enum AnnotationRenderer {
     ) {
         let fallbackSize = source.map { CGSize(width: $0.width, height: $0.height) } ?? .zero
         let size = canvasSize ?? fallbackSize
+        // Mosaic stays under strokes and shapes so later redaction does not hide lines, boxes, or ellipses.
+        let ordered = annotations.filter(\.isMosaic) + annotations.filter { !$0.isMosaic }
 
-        for a in annotations {
+        for a in ordered {
             switch a {
             case .rect(let r, let color, let lw):
                 if r.width <= lw || r.height <= lw {
@@ -720,7 +725,14 @@ public enum AnnotationRenderer {
         return hypot(point.x - center.x, point.y - center.y) <= r
     }
 
-    /// Hit-test a point against any editable annotation (returns false for mosaic).
+    /// Hit-test a point against a mosaic rectangle (the whole filled region is selectable).
+    public static func hitTestMosaic(point: CGPoint, rect: CGRect, tolerance: CGFloat = 4) -> Bool {
+        let r = rect.standardized
+        guard r.width >= 1, r.height >= 1 else { return false }
+        return r.insetBy(dx: -max(0, tolerance), dy: -max(0, tolerance)).contains(point)
+    }
+
+    /// Hit-test a point against any editable annotation.
     public static func hitTest(annotation: Annotation, at point: CGPoint, tolerance: CGFloat = 10) -> Bool {
         switch annotation {
         case .rect(let r, _, let lw):
@@ -735,8 +747,8 @@ public enum AnnotationRenderer {
             return hitTestText(point: point, string: string, origin: origin, fontSize: fontSize, tolerance: max(6, tolerance * 0.8))
         case .step(_, let center, _, let diameter):
             return hitTestStep(point: point, center: center, diameter: diameter, tolerance: max(4, tolerance * 0.5))
-        case .mosaic:
-            return false
+        case .mosaic(let rect, _):
+            return hitTestMosaic(point: point, rect: rect, tolerance: max(2, tolerance * 0.4))
         }
     }
 

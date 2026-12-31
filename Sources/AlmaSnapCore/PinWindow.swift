@@ -56,6 +56,7 @@ public final class PinWindowController: NSObject, NSWindowDelegate {
     }
 
     private let image: CGImage
+    private let pinnedText: String?
     private let screenRectCG: CGRect
     private let primaryHeight: CGFloat
     private var window: PinPanel?
@@ -71,12 +72,18 @@ public final class PinWindowController: NSObject, NSWindowDelegate {
         !isClosed && (window?.isVisible == true)
     }
 
+    internal var pinnedTextForTesting: String? { pinnedText }
+    internal var pinnedPixelSizeForTesting: CGSize {
+        CGSize(width: image.width, height: image.height)
+    }
+
     public var windowFrame: NSRect? {
         window?.frame
     }
 
-    public init(image: CGImage, atScreenRect rectCG: CGRect, primaryHeight: CGFloat) {
+    public init(image: CGImage, atScreenRect rectCG: CGRect, primaryHeight: CGFloat, pinnedText: String? = nil) {
         self.image = image
+        self.pinnedText = pinnedText
         self.screenRectCG = rectCG
         self.primaryHeight = primaryHeight
         super.init()
@@ -147,6 +154,12 @@ public final class PinWindowController: NSObject, NSWindowDelegate {
     }
 
     public func copyImage() {
+        if let pinnedText {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(pinnedText, forType: .string)
+            return
+        }
         ExportService.copyToPasteboard(image)
     }
 

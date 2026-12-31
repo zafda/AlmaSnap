@@ -41,10 +41,6 @@
   - 位置：`Sources/AlmaSnapCore/PermissionGuideWindow.swift`（`PermissionGuideRootView`、`show(doubleTapEnabled:)`）
   - 现状：辅助功能说明写死了「双击 ⌘」（即使选了 `⌥`/`⌃`/`⇧`）。
 
-- [ ] **单实例保护与更稳妥的自重启流程**
-  - 位置：`Sources/AlmaSnapCore/AppDelegate.swift`（`applicationDidFinishLaunching`、`relaunchSelf()`）、`Sources/AlmaSnapCore/ApplicationsRelocation.swift`（`relaunchAndTerminate()`，由 `AppDelegate.relaunchSelf()` 调用）
-  - 现状：重复启动会同时出现多个状态栏图标并导致后启实例热键注册冲突；`relaunchAndTerminate()` 使用固定 `sleep 0.4; open -n`，若旧进程退出偏慢可能短暂双开，可改为等待当前 PID 退出后再 `open`。
-
 ---
 
 ## 平台兼容与分发支持

@@ -7,6 +7,10 @@ if CommandLine.arguments.contains(OCRService.workerFlag) {
     Foundation.exit(status)
 }
 
+if !SingleInstanceGuard.shared.claimOrHandoff(arguments: CommandLine.arguments) {
+    Foundation.exit(0)
+}
+
 let app = NSApplication.shared
 let delegate = AlmaSnapAppDelegate()
 app.delegate = delegate

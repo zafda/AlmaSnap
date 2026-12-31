@@ -235,6 +235,71 @@ final class ExportAndOCRTests: XCTestCase {
         XCTAssertNil(ExportService.readImageFromPasteboard(pb))
     }
 
+    func testClipboardTextCanBeReadAndRenderedForPinning() throws {
+        let pb = NSPasteboard.withUniqueName()
+        defer { pb.releaseGlobally() }
+
+        pb.clearContents()
+        XCTAssertNil(ExportService.readTextFromPasteboard(pb))
+
+        pb.setString("   \n", forType: .string)
+        XCTAssertNil(ExportService.readTextFromPasteboard(pb))
+
+        pb.clearContents()
+        pb.setString("贴图文字\n第二行", forType: .string)
+        XCTAssertEqual(ExportService.readTextFromPasteboard(pb), "贴图文字\n第二行")
+
+        let rendered = try XCTUnwrap(ExportService.imageFromPinnedText("贴图文字\n第二行", scale: 2))
+        XCTAssertGreaterThan(rendered.width, 80)
+        XCTAssertGreaterThan(rendered.height, 40)
+    }
+
+    func testClipboardPinHistoryWalksNewestFirstAndKeepsCursorOnUnchangedPasteboard() throws {
+        let pb = NSPasteboard.withUniqueName()
+        defer { pb.releaseGlobally() }
+        let history = ClipboardPinHistory()
+
+        pb.clearContents()
+        pb.setString("图一占位", forType: .string)
+        XCTAssertTrue(history.observe(pb))
+
+        pb.clearContents()
+        pb.setString("图二占位", forType: .string)
+        XCTAssertTrue(history.observe(pb))
+
+        pb.clearContents()
+        pb.setString("第三次文字", forType: .string)
+        XCTAssertTrue(history.observe(pb))
+        XCTAssertFalse(history.observe(pb), "Unchanged pasteboard must not reset the history walk")
+
+        XCTAssertEqual(history.popNext(), ClipboardPinItem(kind: .text("第三次文字")))
+        XCTAssertEqual(history.popNext(), ClipboardPinItem(kind: .text("图二占位")))
+        XCTAssertEqual(history.popNext(), ClipboardPinItem(kind: .text("图一占位")))
+        XCTAssertEqual(
+            history.popNext(),
+            ClipboardPinItem(kind: .text("第三次文字")),
+            "After history is exhausted, later pins should stay on the newest copy"
+        )
+        XCTAssertEqual(
+            history.popNext(),
+            ClipboardPinItem(kind: .text("第三次文字")),
+            "History must not cycle back through older copies after one full walk"
+        )
+
+        pb.clearContents()
+        pb.setString("第四次文字", forType: .string)
+        XCTAssertTrue(history.observe(pb))
+        XCTAssertEqual(history.items.count, ClipboardPinHistory.capacity)
+        XCTAssertEqual(history.popNext(), ClipboardPinItem(kind: .text("第四次文字")))
+        XCTAssertEqual(history.popNext(), ClipboardPinItem(kind: .text("第三次文字")))
+        XCTAssertEqual(history.popNext(), ClipboardPinItem(kind: .text("图二占位")))
+        XCTAssertEqual(
+            history.popNext(),
+            ClipboardPinItem(kind: .text("第四次文字")),
+            "A fourth copy should drop the oldest record and keep only the latest three"
+        )
+    }
+
     func testIsolatedOCRWorkerSubprocess() throws {
         // Locate the compiled AlmaSnap executable beside the test bundle (swift build outputs both in the same bin dir).
         let testBundleDir = Bundle(for: ExportAndOCRTests.self).bundleURL.deletingLastPathComponent()

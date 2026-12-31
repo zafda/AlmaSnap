@@ -309,6 +309,67 @@ public enum ExportService {
         return nil
     }
 
+    /// Decodes PNG or other encoded image bytes into a `CGImage`, honoring EXIF orientation.
+    public static func imageFromEncodedData(_ data: Data) -> CGImage? {
+        decodeOrientedCGImage(from: data)
+    }
+
+    /// Reads plain text from the pasteboard. Empty or whitespace-only strings return `nil`.
+    public static func readTextFromPasteboard(_ pasteboard: NSPasteboard = .general) -> String? {
+        guard let raw = pasteboard.string(forType: .string) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : raw
+    }
+
+    /// Renders clipboard text into a pin-ready bitmap with wrapping and padding.
+    public static func imageFromPinnedText(_ text: String, scale: CGFloat) -> CGImage? {
+        let resolvedScale = max(1, scale)
+        let font = NSFont.systemFont(ofSize: 16, weight: .regular)
+        let padding: CGFloat = 16
+        let maxTextWidth: CGFloat = 388
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byWordWrapping
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor(calibratedWhite: 0.12, alpha: 1),
+            .paragraphStyle: paragraph
+        ]
+        let attributed = NSAttributedString(string: text, attributes: attrs)
+        let textBounds = attributed.boundingRect(
+            with: NSSize(width: maxTextWidth, height: 2400),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        )
+        let pointWidth = max(80, ceil(textBounds.width) + padding * 2)
+        let pointHeight = max(40, ceil(textBounds.height) + padding * 2)
+        let pixelWidth = max(1, Int((pointWidth * resolvedScale).rounded()))
+        let pixelHeight = max(1, Int((pointHeight * resolvedScale).rounded()))
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelWidth,
+            pixelsHigh: pixelHeight,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+        rep.size = NSSize(width: pointWidth, height: pointHeight)
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor(calibratedWhite: 0.98, alpha: 1).setFill()
+        NSBezierPath(rect: NSRect(x: 0, y: 0, width: pointWidth, height: pointHeight)).fill()
+        attributed.draw(
+            with: NSRect(x: padding, y: padding, width: pointWidth - padding * 2, height: pointHeight - padding * 2),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        )
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.cgImage
+    }
+
     private static func isImageFileURL(_ url: URL) -> Bool {
         guard url.isFileURL else { return false }
         var isDir: ObjCBool = false

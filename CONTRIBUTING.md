@@ -21,7 +21,7 @@ swift test
 
 If you build repeatedly with ad-hoc signing (`codesign --sign -`), macOS resets Screen Recording and Accessibility permissions whenever the binary hash changes.
 
-To avoid re-granting permissions on every rebuild, create a self-signed Code Signing certificate in **Keychain Access** named **`AlmaSnap Dev`**:
+To avoid re-granting permissions on every rebuild, run `./scripts/setup_dev_signing.sh` once, or create a self-signed Code Signing certificate in **Keychain Access** named **`AlmaSnap Dev`**:
 
 1. Open **Keychain Access** → Menu Bar → **Certificate Assistant** → **Create a Certificate…**
 2. Name: `AlmaSnap Dev`

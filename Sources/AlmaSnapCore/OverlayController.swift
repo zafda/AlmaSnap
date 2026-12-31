@@ -50,6 +50,17 @@ public final class OverlayController: NSObject {
     public var onOCR: ((CGImage) -> Void)?
     public var onError: ((String) -> Void)?
     public var onFinish: (() -> Void)?
+    /// Test override for overlay-local shortcuts; production loads persisted trigger settings.
+    internal var overlayShortcutSettingsOverride: TriggerSettings?
+
+    /// Last AlmaSnap capture placement in CG global points, used to pin clipboard images at the original screenshot origin.
+    public private(set) var lastCapturePlacement: CapturePlacement?
+
+    public struct CapturePlacement: Equatable {
+        public var rectCG: CGRect
+        public var pixelWidth: Int
+        public var pixelHeight: Int
+    }
 
     private override init() { super.init() }
 
@@ -101,6 +112,7 @@ public final class OverlayController: NSObject {
         currentColor = .red
         lineWidthIndex = Self.defaultLineWidthIndex
         state = .selecting
+        let copyColorHotKey = (overlayShortcutSettingsOverride ?? TriggerSettings.load()).copyColorHotKey
 
         for d in displays {
             let panelFrame = appKitRect(fromCG: d.frameCG, primaryHeight: primaryHeight)
@@ -123,6 +135,7 @@ public final class OverlayController: NSObject {
             view.currentTool = currentTool
             view.currentColor = currentColor
             view.currentLineWidth = lineWidthCycle[lineWidthIndex] * d.effectiveScaleX
+            view.copyColorHotKey = copyColorHotKey
             panel.contentView = view
             wire(view: view)
             panels.append(panel)
@@ -173,6 +186,8 @@ public final class OverlayController: NSObject {
                 other.isOtherDisplayLocked = true
             }
             view.isOtherDisplayLocked = false
+            // Locking the selection activates the last shape tool so drawing starts immediately.
+            self.currentTool = ToolbarView.loadLastShapeTool()
             view.currentTool = self.currentTool
             view.currentColor = self.currentColor
             view.currentLineWidth = self.lineWidthCycle[self.lineWidthIndex] * view.display.effectiveScaleX
@@ -252,8 +267,8 @@ public final class OverlayController: NSObject {
         tb.onSelectColor = { [weak self] color in
             self?.selectColor(color)
         }
-        tb.onCycleWidth = { [weak self] in
-            self?.cycleLineWidth()
+        tb.onSelectLineWidth = { [weak self] index in
+            self?.selectLineWidth(index)
         }
         tb.onUndo = { [weak self] in self?.undo() }
         tb.onRedo = { [weak self] in self?.redo() }
@@ -291,13 +306,17 @@ public final class OverlayController: NSObject {
         toolbar?.setColor(color)
     }
 
-    private func cycleLineWidth() {
-        lineWidthIndex = (lineWidthIndex + 1) % lineWidthCycle.count
+    private func selectLineWidth(_ index: Int) {
+        let clamped = max(0, min(index, lineWidthCycle.count - 1))
+        guard clamped != lineWidthIndex else {
+            toolbar?.setLineWidthIndex(lineWidthIndex)
+            return
+        }
+        lineWidthIndex = clamped
         for v in views {
             v.currentLineWidth = lineWidthCycle[lineWidthIndex] * v.display.effectiveScaleX
         }
         toolbar?.setLineWidthIndex(lineWidthIndex)
-        NSSound(named: "Pop")?.play()
     }
 
     private func hideTextInputIfNeeded() {
@@ -388,7 +407,15 @@ public final class OverlayController: NSObject {
             case "s": saveResult(); return true
             default: break
             }
-        } else if flags.isEmpty && state == .locked {
+        }
+
+        let overlaySettings = overlayShortcutSettingsOverride ?? TriggerSettings.load()
+        if let combo = overlaySettings.copyColorHotKey, combo.matches(event) {
+            _ = copyCurrentPointerColor()
+            return true
+        }
+
+        if flags.isEmpty && state == .locked {
             switch chars {
             case "r": toggleTool(.rect); return true
             case "o": toggleTool(.ellipse); return true
@@ -403,6 +430,18 @@ public final class OverlayController: NSObject {
             }
         }
         return false
+    }
+
+    /// Copy the frozen screenshot pixel under the pointer as `#RRGGBB` and keep the overlay open.
+    @discardableResult
+    internal func copyCurrentPointerColor() -> String? {
+        let view = views.first(where: { $0.currentPointerHexColor() != nil }) ?? activeView
+        guard let view, let hex = view.currentPointerHexColor() else { return nil }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(hex, forType: .string)
+        view.showCopiedColorHint(hex)
+        return hex
     }
 
     // MARK: - Actions
@@ -438,9 +477,23 @@ public final class OverlayController: NSObject {
 
     public func copyResult() {
         guard let img = renderedFinalImage() else { return }
+        rememberCurrentCapture(image: img)
         // Dismiss overlay panels BEFORE pasteboard encoding so the UI closes instantaneously.
         finish()
         ExportService.copyToPasteboard(img)
+    }
+
+    internal func rememberCurrentCapture(image: CGImage) {
+        guard let v = activeView else { return }
+        lastCapturePlacement = CapturePlacement(
+            rectCG: v.lockedSelection.shifted(by: v.display.frameCG.origin),
+            pixelWidth: image.width,
+            pixelHeight: image.height
+        )
+    }
+
+    public func rememberCapturePlacement(rectCG: CGRect, pixelWidth: Int, pixelHeight: Int) {
+        lastCapturePlacement = CapturePlacement(rectCG: rectCG, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
     }
 
     private func lowerPanelsForModal() {
@@ -502,6 +555,7 @@ public final class OverlayController: NSObject {
         do {
             let savedURL = try ExportService.writeImageThrowing(img, to: destination.url, format: destination.format)
             ExportService.rememberSaveDirectory(savedURL.deletingLastPathComponent(), defaults: saveDefaults)
+            rememberCurrentCapture(image: img)
             isPresentingSavePanel = false
             finish()
             return savedURL
@@ -517,6 +571,7 @@ public final class OverlayController: NSObject {
     public func pinResult() {
         guard let img = renderedFinalImage(), let v = activeView else { return }
         let rectCG = v.lockedSelection.shifted(by: v.display.frameCG.origin)
+        rememberCurrentCapture(image: img)
         let savedPrimaryHeight = primaryHeight
         finish(restorePreviousApp: false)
         let controller = PinWindowController(image: img, atScreenRect: rectCG, primaryHeight: savedPrimaryHeight)
@@ -585,6 +640,7 @@ public final class OverlayController: NSObject {
         views.removeAll()
         activeView = nil
         doc = AnnotationDocument()
+        overlayShortcutSettingsOverride = nil
         state = .idle
         NSCursor.arrow.set()
         let prevApp = previousFrontmostApp

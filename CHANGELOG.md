@@ -2,6 +2,30 @@
 
 All notable changes to AlmaSnap will be documented in this file.
 
+## [v0.1.4-wen]
+
+### Changed
+- **Toolbar confirm and cancel order**: The trailing action is now a checkmark that copies and finishes the capture.
+- **White confirm checkmark**: The confirm checkmark uses the same white tint as the other toolbar icons.
+- **Cancel placement**: The cancel `xmark` sits to the right of the OCR button and to the left of the trailing separator.
+- **Compact color picker**: The six inline color dots are collapsed into one current-color button that opens a secondary palette.
+- **Mosaic icon**: The mosaic tool uses a 3×3 grid square icon.
+- **Mosaic stacking**: Rectangles, ellipses, arrows, pen strokes, text, and step markers stay above mosaic redaction.
+- **Grouped shape tools**: Rectangle, ellipse, and pen share one toolbar button that opens a secondary picker.
+- **Combined color and width picker**: Color and line width share one secondary popover, split by a `|` divider.
+- **Removed duplicate copy icon**: The trailing checkmark remains the toolbar copy-and-finish action.
+- **Shape tool memory**: After the selection locks, the last rectangle, ellipse, or pen tool is selected automatically; the first use defaults to rectangle.
+- **Selectable mosaic**: Dragging a mosaic box shows a border immediately in the current color at 30% opacity; the mosaic tool can still select existing mosaics, which can be moved or resized, and the border disappears when it loses focus.
+- **Clipboard pin placement**: Pinning a clipboard image that matches the last AlmaSnap capture restores that screenshot origin; other images pin at the pointer.
+- **Crosshair magnifier**: Region capture now shows a loupe beside the crosshair as soon as selection starts, with pixel coordinates and the current pixel color.
+- **Copy pixel color shortcut**: During capture, `S` copies the current pixel HEX value; the shortcut is configurable in shortcut settings.
+- **Copy color hint**: The magnifier shows a small hint based on the current copy-color shortcut, such as `s 复制`.
+- **Single instance**: Launching AlmaSnap again activates the already running process instead of opening a second menu-bar instance.
+- **Transparent text editor**: The inline text box is transparent with no placeholder or border; the caret uses the selected annotation color at 80% opacity.
+- **Continuous text input**: After committing a text annotation, the next segment can be typed immediately without an extra click to regain focus.
+- **Pin clipboard text**: Pin from clipboard now shows clipboard text as a floating text pin when the pasteboard has no image.
+- **Clipboard pin history**: Successive pin-from-clipboard triggers walk recent copies from newest to oldest, so a later text copy can be pinned first and earlier screenshots can be pinned afterward. History is walked only once; after that, later triggers keep pinning the newest copy until a new copy arrives. Only the three most recent pin-able copies are kept.
+
 ## [v0.1.3] - 2026-12-21
 
 ### Changed

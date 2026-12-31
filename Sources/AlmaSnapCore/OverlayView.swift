@@ -71,9 +71,15 @@ public final class OverlayView: NSView {
             if let tf = textField {
                 editingTextColor = currentColor
                 tf.textColor = currentColor.nsColor
+                applyTextFieldChrome(tf, color: currentColor)
             }
             if currentTool == .step {
                 updateStepGhost()
+            }
+            if let idx = selectedAnnotationIndex,
+               annotations.indices.contains(idx),
+               case .mosaic = annotations[idx] {
+                needsDisplay = true
             }
         }
     }
@@ -179,6 +185,10 @@ public final class OverlayView: NSView {
     private var editingAnnotationIndex: Int?
     private var hoveredAnnotationHandle: AnnotationHandle?
     private var mouseLoc: CGPoint?
+    private var copiedColorHint: String?
+    private var copiedColorHintWorkItem: DispatchWorkItem?
+    /// Overlay-local shortcut used to copy the current pixel color; `nil` hides the magnifier hint.
+    public var copyColorHotKey: HotKeyCombo? = .defaultCopyColor
     private var trackingArea: NSTrackingArea?
 
     // Inline text editing
@@ -187,9 +197,27 @@ public final class OverlayView: NSView {
     private var editingTextIndex: Int?
     private var editingTextColor: RGBA?
     private var editingTextFontSize: CGFloat?
+    private var reopenTextInputAfterCommit = false
 
     private var canInteractWithAnnotations: Bool {
         currentTool != .mosaic
+    }
+
+    /// Mosaic tool can still select and drag existing mosaics without moving other annotations.
+    private func mosaicIndexForMosaicTool(at point: CGPoint) -> Int? {
+        guard currentTool == .mosaic else { return nil }
+        if let idx = selectedAnnotationIndex,
+           annotations.indices.contains(idx),
+           case .mosaic = annotations[idx],
+           hitTestSelectedAnnotationHandle(at: point) != nil {
+            return idx
+        }
+        guard let idx = hitTestEditableAnnotationIndex(at: point),
+              annotations.indices.contains(idx),
+              case .mosaic = annotations[idx] else {
+            return nil
+        }
+        return idx
     }
 
     private var selectionScaleX: CGFloat {
@@ -311,6 +339,11 @@ public final class OverlayView: NSView {
     public func armHoverAfterPointerMotion(from initialPoint: CGPoint) {
         awaitingInitialHoverMotionFrom = initialPoint
         clearHover()
+        // Show the crosshair loupe immediately at the current pointer; hover highlight still waits for motion.
+        if bounds.contains(initialPoint) {
+            mouseLoc = initialPoint
+            needsDisplay = true
+        }
     }
 
     public func clearHover(disarmInitialWait: Bool = false) {
@@ -430,6 +463,10 @@ public final class OverlayView: NSView {
 
     public override func cursorUpdate(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if bounds.contains(p) {
+            mouseLoc = p
+            if !isLocked { needsDisplay = true }
+        }
         updateCursor(at: p)
     }
 
@@ -459,9 +496,7 @@ public final class OverlayView: NSView {
         let winPoint = win.mouseLocationOutsideOfEventStream
         let viewPoint = convert(winPoint, from: nil)
         if bounds.contains(viewPoint) {
-            if isLocked {
-                mouseLoc = viewPoint
-            }
+            mouseLoc = viewPoint
             updateCursor(at: viewPoint)
         }
     }
@@ -508,7 +543,7 @@ public final class OverlayView: NSView {
             return
         }
 
-        if canInteractWithAnnotations && !isTextEditing {
+        if (canInteractWithAnnotations || mosaicIndexForMosaicTool(at: point) != nil) && !isTextEditing {
             let newHover = hitTestSelectedAnnotationHandle(at: point)
             if newHover != hoveredAnnotationHandle {
                 hoveredAnnotationHandle = newHover
@@ -535,7 +570,8 @@ public final class OverlayView: NSView {
         }
         switch target {
         case .inside:
-            let hitEditable = canInteractWithAnnotations && hitTestEditableAnnotationIndex(at: point) != nil
+            let hitEditable = (canInteractWithAnnotations && hitTestEditableAnnotationIndex(at: point) != nil)
+                || mosaicIndexForMosaicTool(at: point) != nil
             lastHoveredEditableAnnotation = hitEditable
             if hitEditable {
                 NSCursor.openHand.set()
@@ -669,7 +705,14 @@ public final class OverlayView: NSView {
                     drawCGImage(committed, in: sel, ctx: ctx)
                 }
                 if let live = liveAnnotation {
-                    drawAnnotationsInSelection([live], in: ctx, selection: sel, source: committed ?? base, preferSourceForMosaic: true)
+                    if live.isMosaic {
+                        // Keep strokes and shapes above the live mosaic preview.
+                        drawAnnotationsInSelection([live], in: ctx, selection: sel, source: base, preferSourceForMosaic: true)
+                        let overlays = annotations.filter { !$0.isMosaic }
+                        drawAnnotationsInSelection(overlays, in: ctx, selection: sel, source: committed ?? base, preferSourceForMosaic: true)
+                    } else {
+                        drawAnnotationsInSelection([live], in: ctx, selection: sel, source: committed ?? base, preferSourceForMosaic: true)
+                    }
                 }
             }
         }
@@ -732,6 +775,14 @@ public final class OverlayView: NSView {
             drawSelectedAnnotationOverlay(selected, in: ctx)
         }
 
+        // Live mosaic box selection uses the current color border while dragging.
+        if hasSel, isLocked, !isAdjustingSelection, !isTextEditing,
+           editingAnnotationIndex == nil,
+           let live = liveAnnotation,
+           case .mosaic(let rect, _) = live {
+            drawMosaicLiveBorder(rect: viewRect(forSelectionPixelRect: rect), in: ctx)
+        }
+
         // 4. Size badge while hovering a detected window, dragging initial selection, or adjusting locked selection.
         if hasSel && (isHoverPreview || (isFreeformDragging && !isLocked) || (isLocked && isAdjustingSelection)) {
             let pxs = Int((sel.width * scale).rounded())
@@ -750,10 +801,41 @@ public final class OverlayView: NSView {
             }
         }
 
-        // 5. Magnifier while freeform-dragging initial selection or actively resizing edges/corners.
-        if ((isFreeformDragging && !isLocked) || (isLocked && isResizingSelection)), let m = mouseLoc {
+        // 5. Magnifier follows the crosshair during selection, freeform drag, and locked resize.
+        if shouldShowMagnifier, let m = mouseLoc {
             drawMagnifier(at: m, in: ctx)
         }
+
+        if let hint = copiedColorHint {
+            let anchor = mouseLoc ?? CGPoint(x: bounds.midX, y: bounds.midY)
+            drawBadge(text: "已复制 \(hint)", at: CGPoint(x: anchor.x + 18, y: anchor.y + 18), alignAbove: false)
+        }
+    }
+
+    /// HEX color of the frozen screenshot pixel currently under the pointer.
+    public func currentPointerHexColor() -> String? {
+        guard let m = mouseLoc else { return nil }
+        let px = Int((m.x * display.effectiveScaleX).rounded(.down))
+        let py = Int((m.y * display.effectiveScaleY).rounded(.down))
+        return hexColor(at: CGPoint(x: px, y: py), in: display.image)
+    }
+
+    /// Small magnifier hint such as `s 复制`, following the configured shortcut.
+    public func copyColorShortcutHint() -> String? {
+        guard let copyColorHotKey else { return nil }
+        return "\(copyColorHotKey.displayString.lowercased()) 复制"
+    }
+
+    public func showCopiedColorHint(_ hex: String) {
+        copiedColorHint = hex
+        needsDisplay = true
+        copiedColorHintWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.copiedColorHint = nil
+            self?.needsDisplay = true
+        }
+        copiedColorHintWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
     }
 
     private func drawBadge(text: String, at p: CGPoint, alignAbove: Bool) {
@@ -772,13 +854,21 @@ public final class OverlayView: NSView {
         str.draw(at: CGPoint(x: origin.x + 5, y: origin.y + 3))
     }
 
+    /// True while the crosshair selection loupe should follow the pointer.
+    public var shouldShowMagnifier: Bool {
+        if isOtherDisplayLocked { return false }
+        if !isLocked { return mouseLoc != nil }
+        return isResizingSelection
+    }
+
     /// Draw an upright 8x pixel magnifier centered on the cursor's pixel without edge stretching.
     public func drawMagnifier(at m: CGPoint, in ctx: CGContext) {
         let boxSize: CGFloat = 110
         let offset: CGFloat = 22
         var origin = CGPoint(x: m.x + offset, y: m.y + offset)
         if origin.x + boxSize > bounds.width - 4 { origin.x = m.x - offset - boxSize }
-        if origin.y + boxSize + 24 > bounds.height - 4 { origin.y = m.y - offset - boxSize }
+        let labelReserve: CGFloat = copyColorHotKey == nil ? 24 : 42
+        if origin.y + boxSize + labelReserve > bounds.height - 4 { origin.y = m.y - offset - boxSize }
         origin.x = max(4, min(origin.x, bounds.width - boxSize - 4))
         origin.y = max(4, min(origin.y, bounds.height - boxSize - 4))
         let box = CGRect(origin: origin, size: CGSize(width: boxSize, height: boxSize))
@@ -848,16 +938,31 @@ public final class OverlayView: NSView {
         ]
         let str = NSAttributedString(string: "\(hex)  \(px),\(py)", attributes: attrs)
         let s = str.size()
-        let labelW = s.width + 10
+        let hintText = copyColorShortcutHint()
+        let hintAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 9, weight: .medium),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.88)
+        ]
+        let hintStr = hintText.map { NSAttributedString(string: $0, attributes: hintAttrs) }
+        let hintSize = hintStr?.size() ?? .zero
+        let labelW = max(s.width, hintSize.width) + 10
         let labelH = s.height + 4
+        let hintH = hintStr == nil ? 0 : hintSize.height + 4
+        let stackH = labelH + (hintStr == nil ? 0 : 2 + hintH)
         let labelX = max(4, min(box.minX, bounds.width - labelW - 4))
-        let labelY = (box.maxY + 4 + labelH <= bounds.height - 4)
+        let labelY = (box.maxY + 4 + stackH <= bounds.height - 4)
             ? (box.maxY + 4)
-            : max(4, box.minY - 4 - labelH)
+            : max(4, box.minY - 4 - stackH)
         let labelRect = CGRect(x: labelX, y: labelY, width: labelW, height: labelH)
         NSColor(calibratedWhite: 0.1, alpha: 0.85).setFill()
         NSBezierPath(roundedRect: labelRect, xRadius: 4, yRadius: 4).fill()
         str.draw(at: CGPoint(x: labelRect.minX + 5, y: labelRect.minY + 2))
+        if let hintStr {
+            let hintRect = CGRect(x: labelX, y: labelRect.maxY + 2, width: labelW, height: hintH)
+            NSColor(calibratedWhite: 0.1, alpha: 0.85).setFill()
+            NSBezierPath(roundedRect: hintRect, xRadius: 4, yRadius: 4).fill()
+            hintStr.draw(at: CGPoint(x: hintRect.minX + 5, y: hintRect.minY + 2))
+        }
     }
 
     // MARK: - Annotation handles, hit-testing & selection overlay
@@ -946,9 +1051,9 @@ public final class OverlayView: NSView {
         switch selected {
         case .arrow(let from, let to, _, _):
             return hitTestArrowHandle(from: from, to: to, at: viewPt).map { .arrow($0) }
-        case .rect(let r, _, _), .ellipse(let r, _, _):
+        case .rect(let r, _, _), .ellipse(let r, _, _), .mosaic(let r, _):
             return hitTestShapeHandle(for: r, at: viewPt).map { .shape($0) }
-        case .pen, .text, .step, .mosaic:
+        case .pen, .text, .step:
             return nil
         }
     }
@@ -957,9 +1062,10 @@ public final class OverlayView: NSView {
         guard !lockedSelection.isEmpty else { return nil }
         let px = selectionPixelPoint(for: viewPt, clamped: false)
         let scale = selectionScaleX
+        // Non-mosaic annotations are drawn above mosaics, so hit-test them first.
         for idx in annotations.indices.reversed() {
             let ann = annotations[idx]
-            guard ann.isEditable else { continue }
+            guard ann.isEditable, !ann.isMosaic else { continue }
             switch ann {
             case .arrow(let from, let to, _, _):
                 if hitTestArrowHandle(from: from, to: to, at: viewPt) != nil {
@@ -982,6 +1088,13 @@ public final class OverlayView: NSView {
                 }
             case .mosaic:
                 continue
+            }
+        }
+        for idx in annotations.indices.reversed() {
+            let ann = annotations[idx]
+            guard case .mosaic = ann else { continue }
+            if AnnotationRenderer.hitTest(annotation: ann, at: px, tolerance: max(4, 4 * scale)) {
+                return idx
             }
         }
         return nil
@@ -1046,8 +1159,9 @@ public final class OverlayView: NSView {
             let bbox = AnnotationRenderer.stepBoundingRect(center: center, diameter: diameter)
             let vr = viewRect(forSelectionPixelRect: bbox).insetBy(dx: -3, dy: -3)
             drawDashedSelectionCircle(vr, in: ctx)
-        case .mosaic:
-            break
+        case .mosaic(let r, _):
+            let vr = viewRect(forSelectionPixelRect: r)
+            drawMosaicSelectionOverlay(rect: vr, in: ctx)
         }
     }
 
@@ -1069,6 +1183,30 @@ public final class OverlayView: NSView {
         ctx.setLineDash(phase: 0, lengths: [4, 3])
         ctx.strokeEllipse(in: rect)
         ctx.restoreGState()
+    }
+
+    private func drawMosaicLiveBorder(rect vr: CGRect, in ctx: CGContext) {
+        let border = RGBA(r: currentColor.r, g: currentColor.g, b: currentColor.b, a: currentColor.a * 0.3)
+        ctx.saveGState()
+        ctx.setStrokeColor(border.cgColor)
+        ctx.setLineWidth(2.0)
+        ctx.stroke(vr)
+        ctx.restoreGState()
+    }
+
+    private func drawMosaicSelectionOverlay(rect vr: CGRect, in ctx: CGContext) {
+        drawMosaicLiveBorder(rect: vr, in: ctx)
+
+        for (handle, pt) in shapeHandlePoints(for: vr) {
+            let isActive: Bool
+            switch annotationDragMode {
+            case .resizingShape(_, let h, _, _, _) where h == handle:
+                isActive = true
+            default:
+                isActive = (hoveredAnnotationHandle == .shape(handle))
+            }
+            drawCircularHandle(at: pt, active: isActive, in: ctx)
+        }
     }
 
     private func drawShapeSelectionOverlay(rect vr: CGRect, dashed: Bool, in ctx: CGContext) {
@@ -1184,6 +1322,8 @@ public final class OverlayView: NSView {
             if isFreeformDragging { needsDisplay = true }
             return
         }
+        // Keep the crosshair magnifier, coordinates, and pixel color in sync with pointer motion.
+        needsDisplay = true
         if let initialOrigin = awaitingInitialHoverMotionFrom {
             if hypot(p.x - initialOrigin.x, p.y - initialOrigin.y) < Self.initialHoverActivationDistance {
                 return
@@ -1196,7 +1336,6 @@ public final class OverlayView: NSView {
                 onHoverActivated?()
             }
             hoveredWindowRect = nextHover
-            needsDisplay = true
         }
     }
 
@@ -1234,20 +1373,12 @@ public final class OverlayView: NSView {
 
         if isLocked {
             if isTextEditing {
+                // Commit first, then keep handling this click so the next text can start immediately.
                 commitInlineTextIfNeeded()
-                guard let target = hitTestSelection(at: p), target.isResizeHandle else {
-                    updateCursor(at: p)
-                    return
-                }
-                mouseLoc = p
-                lockedDragMode = .resizing(handle: target, initialRect: lockedSelection, startPoint: p, didResize: false)
-                updateCursor(at: p)
-                needsDisplay = true
-                return
             }
 
             // Selected annotation handles take priority even when sitting on/slightly outside the selection edge.
-            if canInteractWithAnnotations,
+            if (canInteractWithAnnotations || mosaicIndexForMosaicTool(at: p) != nil),
                let handle = hitTestSelectedAnnotationHandle(at: p),
                let idx = selectedAnnotationIndex,
                annotations.indices.contains(idx) {
@@ -1289,6 +1420,13 @@ public final class OverlayView: NSView {
             // Single-click on an existing editable annotation selects & starts dragging it.
             if canInteractWithAnnotations,
                let idx = hitTestEditableAnnotationIndex(at: p) {
+                lockedDragMode = .annotating(startPoint: p)
+                beginExistingAnnotationDrag(index: idx, at: p)
+                updateCursor(at: p)
+                return
+            }
+
+            if let idx = mosaicIndexForMosaicTool(at: p) {
                 lockedDragMode = .annotating(startPoint: p)
                 beginExistingAnnotationDrag(index: idx, at: p)
                 updateCursor(at: p)
@@ -1569,7 +1707,8 @@ public final class OverlayView: NSView {
                 lineWidth: lw
             )
         case (.shape(let resizeHandle), .rect(let r, _, _)),
-             (.shape(let resizeHandle), .ellipse(let r, _, _)):
+             (.shape(let resizeHandle), .ellipse(let r, _, _)),
+             (.shape(let resizeHandle), .mosaic(let r, _)):
             annotationDragMode = .resizingShape(
                 index: idx,
                 handle: resizeHandle,
@@ -1726,6 +1865,8 @@ public final class OverlayView: NSView {
                 liveAnnotation = .rect(newRect, color: color, lineWidth: lw)
             case .ellipse(_, let color, let lw):
                 liveAnnotation = .ellipse(newRect, color: color, lineWidth: lw)
+            case .mosaic(_, let blockSize):
+                liveAnnotation = .mosaic(rect: newRect, blockSize: blockSize)
             default:
                 break
             }
@@ -1969,28 +2110,44 @@ public final class OverlayView: NSView {
 
     private func presentTextField(frame: NSRect, initialText: String, color: RGBA, fontSizePoints: CGFloat) {
         let tf = NSTextField(frame: frame)
-        tf.isBordered = true
-        tf.drawsBackground = true
-        tf.backgroundColor = NSColor(calibratedWhite: 1, alpha: 0.92)
+        tf.isBordered = false
+        tf.isBezeled = false
+        tf.drawsBackground = false
+        tf.backgroundColor = .clear
         tf.font = NSFont.systemFont(ofSize: fontSizePoints, weight: .semibold)
         tf.textColor = color.nsColor
         tf.stringValue = initialText
-        tf.placeholderString = "输入文字，回车确认"
+        tf.placeholderString = nil
         tf.focusRingType = .none
         tf.target = self
         tf.action = #selector(commitText(_:))
         tf.delegate = self
+        applyTextFieldChrome(tf, color: color)
         addSubview(tf)
         textField = tf
         window?.makeKey()
         window?.makeFirstResponder(tf)
+        applyTextFieldChrome(tf, color: color)
         updateStepGhost()
         needsDisplay = true
     }
 
+    /// Transparent inline editor whose caret uses the selected annotation color at 80% opacity.
+    private func applyTextFieldChrome(_ tf: NSTextField, color: RGBA) {
+        tf.wantsLayer = true
+        tf.layer?.backgroundColor = NSColor.clear.cgColor
+        tf.layer?.borderWidth = 0
+        tf.layer?.borderColor = nil
+        if let editor = (tf.currentEditor() ?? window?.fieldEditor(true, for: tf)) as? NSTextView {
+            editor.drawsBackground = false
+            editor.backgroundColor = .clear
+            editor.insertionPointColor = color.nsColor.withAlphaComponent(0.8)
+        }
+    }
+
     private func resizeTextFieldToFitContent(_ tf: NSTextField) {
         let font = tf.font ?? NSFont.systemFont(ofSize: 18, weight: .semibold)
-        let sample = tf.stringValue.isEmpty ? (tf.placeholderString ?? "") : tf.stringValue
+        let sample = tf.stringValue
         let measured = ceil((sample as NSString).size(withAttributes: [.font: font]).width)
         let maxAvailable = max(100, bounds.width - tf.frame.minX - 4)
         let targetW = max(min(240, maxAvailable), min(maxAvailable, measured + 36))
@@ -2006,6 +2163,12 @@ public final class OverlayView: NSView {
         let editIdx = editingTextIndex
         let fontSize = editingTextFontSize ?? (18 * selectionScaleY)
         let color = editingTextColor ?? currentColor
+        let enterCommit: Bool = {
+            guard let event = NSApp.currentEvent, event.type == .keyDown else { return false }
+            return event.keyCode == 36 || event.keyCode == 76
+        }()
+        let shouldReopen = (reopenTextInputAfterCommit || enterCommit) && editIdx == nil && !s.isEmpty && currentTool == .text
+        reopenTextInputAfterCommit = false
         cancelTextInput()
         if let editIdx {
             if s.isEmpty {
@@ -2024,7 +2187,17 @@ public final class OverlayView: NSView {
             if annotations.last == added {
                 selectedAnnotationIndex = annotations.count - 1
             }
+            if shouldReopen {
+                beginNextTextInput(afterOrigin: origin, fontSize: fontSize)
+            }
         }
+    }
+
+    private func beginNextTextInput(afterOrigin origin: CGPoint, fontSize: CGFloat) {
+        let viewOrigin = viewPoint(forSelectionPixel: origin)
+        let line = max(22, fontSize / max(0.001, selectionScaleY) + 6)
+        clearAnnotationSelectionState()
+        beginTextInput(at: CGPoint(x: viewOrigin.x, y: viewOrigin.y + line))
     }
 
     /// Commit any active inline text field before exporting or switching focus.
@@ -2045,6 +2218,7 @@ public final class OverlayView: NSView {
         editingTextFontSize = nil
         textEditBaseImage = nil
         textEditBaseIndex = nil
+        reopenTextInputAfterCommit = false
         window?.makeFirstResponder(self)
         updateStepGhost()
         needsDisplay = true
@@ -2078,6 +2252,9 @@ extension OverlayView: NSTextFieldDelegate {
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
             cancelTextInput()
             return true
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            reopenTextInputAfterCommit = true
         }
         return false
     }
